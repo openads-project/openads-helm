@@ -13,6 +13,14 @@ context exposes these merged values and Helm's built-in objects to tpl calls bel
 {{- $_ := set $values "name" $name }}
 {{- if and $values.enable $values.enableDeployment }}
 {{- $ctx := dict "Values" $values "Release" $.Release "Chart" $.Chart "Capabilities" $.Capabilities "Files" $.Files "Template" $.Template }}
+{{- include "openadservice.applyOverrides" (dict "manifest" (include "openadservice.deployment" $ctx) "overrides" $values.overrides.deployment) }}
+{{- end }}
+{{- end }}
+
+{{- define "openadservice.deployment" }}
+{{- $values := .Values }}
+{{- $name := $values.name }}
+{{- $ctx := . }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -120,6 +128,10 @@ spec:
           value: "all"
         - name: NVIDIA_DRIVER_CAPABILITIES
           value: "all"
+        - name: __NV_PRIME_RENDER_OFFLOAD
+          value: "1"
+        - name: __GLX_VENDOR_LIBRARY_NAME
+          value: "nvidia"
         {{- end }}
         {{- if $values.x11Display }}
         - name: DISPLAY
@@ -222,6 +234,4 @@ spec:
       {{- end }}
       {{- end }}
       {{- end }}
----
-{{- end }}
 {{- end }}
