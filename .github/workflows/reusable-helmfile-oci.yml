@@ -155,7 +155,7 @@ jobs:
         uses: helmfile/helmfile-action@v2.2.0
         with:
           helm-version: v3.19.0
-          helmfile-version: v1.1.7
+          helmfile-version: v1.8.6
           helmfile-workdirectory: ${{ steps.bundle.outputs.entrypoint-dir }}
           helmfile-args: build --file ${{ steps.bundle.outputs.entrypoint-name }}
 
