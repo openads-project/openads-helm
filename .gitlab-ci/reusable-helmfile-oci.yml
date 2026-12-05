@@ -75,7 +75,7 @@ spec:
     chmod 0755 /usr/local/lib/docker/cli-plugins/docker-compose
     curl -fsSL https://get.helm.sh/helm-v3.19.0-linux-amd64.tar.gz \
     | tar -xz -C /usr/local/bin --strip-components=1 linux-amd64/helm
-    curl -fsSL https://github.com/helmfile/helmfile/releases/download/v1.1.7/helmfile_1.1.7_linux_amd64.tar.gz \
+    curl -fsSL https://github.com/helmfile/helmfile/releases/download/v1.8.6/helmfile_1.8.6_linux_amd64.tar.gz \
     | tar -xz -C /usr/local/bin helmfile
     curl -fsSL https://github.com/oras-project/oras/releases/download/v1.3.4/oras_1.3.4_linux_amd64.tar.gz \
     | tar -xz -C /usr/local/bin oras
