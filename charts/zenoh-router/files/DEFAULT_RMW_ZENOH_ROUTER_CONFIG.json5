@@ -1,3 +1,8 @@
+/// ============================================================================
+/// Changes from the default config are marked with below comment
+/// CHANGE FROM DEFAULT CONFIG
+/// ============================================================================
+
 /// This file attempts to list and document available configuration elements.
 /// For a more complete view of the configuration's structure, check out `zenoh/src/config.rs`'s `Config` structure.
 /// Note that the values here are correctly typed, but may not be sensible, so copying this file to change only the parts that matter to you is not good practice.
@@ -49,6 +54,10 @@
     /// See https://docs.rs/zenoh/latest/zenoh/config/struct.EndPoint.html
     endpoints: [
       // "<proto>/<address>"
+      /// CHANGE FROM DEFAULT CONFIG
+      {{- range .Values.endpoints }}
+      {{ . | quote }},
+      {{- end }}
     ],
 
     /// Global connect configuration,
@@ -405,114 +414,66 @@
   //   },
   // ],
 
-  // /// Configure access control (ACL) rules
-  // access_control: {
-  //   /// [true/false] acl will be activated only if this is set to true
-  //   "enabled": false,
-  //   /// [deny/allow] default permission is deny (even if this is left empty or not specified)
-  //   "default_permission": "deny",
-  //   /// Rule set for permissions allowing or denying access to key-expressions
-  //   "rules":
-  //   [
-  //     {
-  //       /// Id has to be unique within the rule set
-  //       "id": "rule1",
-  //       "messages": [
-  //         "put", "delete", "declare_subscriber",
-  //         "query", "reply", "declare_queryable",
-  //         "liveliness_token", "liveliness_query", "declare_liveliness_subscriber",
-  //       ],
-  //       "flows":["egress","ingress"],
-  //       "permission": "allow",
-  //       "key_exprs": [
-  //         "test/demo"
-  //       ],
-  //     },
-  //     {
-  //       "id": "rule2",
-  //       "messages": [
-  //         "put", "delete", "declare_subscriber",
-  //         "query", "reply", "declare_queryable",
-  //       ],
-  //       "flows":["ingress"],
-  //       "permission": "allow",
-  //       "key_exprs": [
-  //         "**"
-  //       ],
-  //     },
-  //   ],
-  //   /// List of combinations of subjects.
-  //   ///
-  //   /// If a subject property (i.e. username, certificate common name or interface) is empty
-  //   /// it is interpreted as a wildcard. Moreover, a subject property cannot be an empty list.
-  //   "subjects":
-  //   [
-  //     {
-  //       /// Id has to be unique within the subjects list
-  //       "id": "subject1",
-  //       /// Subjects can be interfaces
-  //       "interfaces": [
-  //         "lo0",
-  //         "en0",
-  //       ],
-  //       /// Subjects can be cert_common_names when using TLS or Quic
-  //       "cert_common_names": [
-  //         "example.zenoh.io"
-  //       ],
-  //       /// Subjects can be usernames when using user/password authentication
-  //       "usernames": [
-  //         "zenoh-example"
-  //       ],
-  //       /// This instance translates internally to this filter:
-  //       /// (interface="lo0" && cert_common_name="example.zenoh.io" && username="zenoh-example") ||
-  //       /// (interface="en0" && cert_common_name="example.zenoh.io" && username="zenoh-example")
-  //     },
-  //     {
-  //       "id": "subject2",
-  //       "interfaces": [
-  //         "lo0",
-  //         "en0",
-  //       ],
-  //       "cert_common_names": [
-  //         "example2.zenoh.io"
-  //       ],
-  //       /// This instance translates internally to this filter:
-  //       /// (interface="lo0" && cert_common_name="example2.zenoh.io") ||
-  //       /// (interface="en0" && cert_common_name="example2.zenoh.io")
-  //     },
-  //     {
-  //       "id": "subject3",
-  //       /// An empty subject combination is a wildcard
-  //     },
-  //     {
-  //       "id": "subject4",
-  //       /// link protocols can also be used to identify transports to filter messages on.
-  //       /// If absent, the rules will be applied to all transports. An empty list is invalid.
-  //       link_protocols: [ "tcp", "udp", "tls", "quic", "ws", "serial", "unixsock-stream", "unixpipe", "vsock"],
-  //       /// ZIDs can also be used to identify transports to filter messages on.
-  //       /// NOTE: ZID is not backed by an authentication mechanism, it can only be trusted for ACL if it is
-  //       ///       dynamically added/removed by eventual dedicated Zenoh mechanisms when transports are opened/closed.
-  //       ///       If managed manually in ACL config, can be useful for prototyping but should not be used in production!
-  //       zids: ["38a4829bce9166ee"],
-  //     },
-  //   ],
-  //   /// The policies list associates rules to subjects
-  //   "policies":
-  //   [
-  //     /// Each policy associates one or multiple rules to one or multiple subject combinations
-  //     {
-  //       /// Id is optional. If provided, it has to be unique within the policies list
-  //       "id": "policy1",
-  //       /// Rules and Subjects are identified with their unique IDs declared above
-  //       "rules": ["rule1"],
-  //       "subjects": ["subject1", "subject2"],
-  //     },
-  //     {
-  //       "rules": ["rule2"],
-  //       "subjects": ["subject3", "subject4"],
-  //     },
-  //   ]
-  // },
+  /// Configure access control (ACL) rules   /// CHANGE FROM DEFAULT CONFIG
+  {{- if or (gt (len (default (list) .Values.allowedRosTopics)) 0) (gt (len (default (list) .Values.allowedRosServices)) 0) (gt (len (default (list) .Values.allowedRosActions)) 0) }}
+  access_control: {
+    /// [true/false] acl will be activated only if this is set to true
+    "enabled": {{ .Values.enableAccessControl }},
+    /// [deny/allow] default permission is deny (even if this is left empty or not specified)
+    "default_permission": "deny",
+    /// Rule set for permissions allowing or denying access to key-expressions
+    "rules":
+    [
+      {
+        "id": "allow_selected_ros_interfaces",
+        "messages": [
+          "put", "delete", "declare_subscriber",
+          "query", "reply", "declare_queryable",
+          "liveliness_token", "liveliness_query", "declare_liveliness_subscriber",
+        ],
+        "flows":["egress","ingress"],
+        "permission": "allow",
+        "key_exprs": [
+          {{- range .Values.allowedRosTopics }}
+          "*/{{ (trimAll "/" .) }}/**",
+          "*/{{ (trimAll "/" .) }}/*/*/@adv/**",
+          "@ros2_lv/**/%{{ (replace "/" "%" (trimAll "/" .)) }}/**",
+          {{- end }}
+          {{- range .Values.allowedRosServices }}
+          "*/{{ (trimAll "/" .) }}/**",
+          "@ros2_lv/**/%{{ (replace "/" "%" (trimAll "/" .)) }}/**",
+          {{- end }}
+          {{- range .Values.allowedRosActions }}
+          "*/{{ (trimAll "/" .) }}/**",
+          "@ros2_lv/**/%{{ (replace "/" "%" (trimAll "/" .)) }}%_action%cancel_goal/**",
+          "@ros2_lv/**/%{{ (replace "/" "%" (trimAll "/" .)) }}%_action%feedback/**",
+          "@ros2_lv/**/%{{ (replace "/" "%" (trimAll "/" .)) }}%_action%get_result/**",
+          "@ros2_lv/**/%{{ (replace "/" "%" (trimAll "/" .)) }}%_action%send_goal/**",
+          "@ros2_lv/**/%{{ (replace "/" "%" (trimAll "/" .)) }}%_action%status/**",
+          {{- end }}
+        ],
+      },
+    ],
+    /// List of combinations of subjects.
+    ///
+    /// If a subject property (i.e. username, certificate common name or interface) is empty
+    /// it is interpreted as a wildcard. Moreover, a subject property cannot be an empty list.
+    "subjects":
+    [
+      {
+        "id": "any_subject",
+      },
+    ],
+    /// The policies list associates rules to subjects
+    "policies":
+    [
+        {
+          "rules": ["allow_selected_ros_interfaces"],
+          "subjects": ["any_subject"],
+        },
+    ]
+  },
+  {{- end }}
 
   // low_pass_filter: [
   //   {
@@ -766,7 +727,7 @@
       /// subscriber side. By doing so, the probing procedure will succeed and shared memory will operate as expected.
       ///
       /// ROS setting: disabled by default until fully tested
-      enabled: false,
+      enabled: true,  /// CHANGE FROM DEFAULT CONFIG
       /// SHM resources initialization mode (default "lazy").
       /// - "lazy": SHM subsystem internals will be initialized lazily upon the first SHM buffer
       /// allocation or reception. This setting provides better startup time and optimizes resource usage,
@@ -782,7 +743,7 @@
           /// SHM memory size in bytes used for transport optimization (default `16 * 1024 * 1024`).
           /// ROS setting: increase pool size to 48MiB considering the 4K video frame as the biggest data
           ///              a node could publish (24MiB), and having place for 2 messages in flight.
-          pool_size: 50331648,
+          pool_size: 100663296,   /// 96 MiB /// CHANGE FROM DEFAULT CONFIG
           /// Allow optimization for messages equal or larger than this threshold in bytes (default `3072`).
           /// ROS setting: lower the threshold to 512 bytes for further SHM optimization
           message_size_threshold: 512,
