@@ -66,7 +66,7 @@ services: {}
   # --- for example ---
   # zenoh-router:
   #   chart: oci://ghcr.io/openads-project/openads-helm/zenoh-router
-  #   version: 0.2.10
+  #   version: 0.2.13
   #   values:
   #     allowedRosTopics: [/tf]
   #   port_policies:
