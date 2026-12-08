@@ -66,14 +66,14 @@ services: {}
   # --- for example ---
   # zenoh-router:
   #   chart: oci://ghcr.io/openads-project/openads-helm/zenoh-router
-  #   version: 0.2.13
+  #   version: 0.2.13-1
   #   values:
   #     allowedRosTopics: [/tf]
   #   port_policies:
   #     7447: nodePort
   # talker:
   #   chart: oci://ghcr.io/openads-project/openads-helm/openadservice
-  #   version: 1.4.0
+  #   version: 1.3.1
   #   values:
   #     gpu: true
   # perception.point-cloud-object-detection:

@@ -142,7 +142,8 @@ volumes: []
 # - mountPath:                  # container mount path (for existing `persistentVolumeClaim` volumes)
 #   persistentVolumeClaim:      # existing PersistentVolumeClaim name
 #   persistentVolumeClaimPath:  # optional relative path inside the volume
-# Each volume can set `readOnly: true` to mount it read-only (image volumes are always mounted read-only).
+# `readOnly: true` mounts `hostPath` and `persistentVolumeClaim` volumes read-only.
+# ConfigMap and image volumes are always mounted read-only.
 
 # overrides are merged into generated resources after applying the values above; maps merge recursively and lists are replaced
 overrides:
