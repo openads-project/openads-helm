@@ -1,0 +1,4 @@
+apiVersion: v2
+name: volumes
+version: 1.0.0
+description: PersistentVolumeClaims for Docker Compose named volumes

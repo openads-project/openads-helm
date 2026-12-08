@@ -1,0 +1,7 @@
+# persistentVolumeClaims is a list of claims to create
+persistentVolumeClaims: []
+# - name:              # claim name
+#   enabled:           # creates the claim if true
+#   size:              # requested storage, e.g., 10Gi
+#   accessMode:        # e.g., ReadWriteOnce
+#   storageClassName:  # optional; defaults to the cluster's default StorageClass

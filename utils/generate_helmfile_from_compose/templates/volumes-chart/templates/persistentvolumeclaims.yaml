@@ -1,0 +1,21 @@
+{{- range .Values.persistentVolumeClaims }}
+{{- if .enabled }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ .name | quote }}
+  annotations:
+    # keep data on uninstall, like `docker compose down` without `--volumes`
+    helm.sh/resource-policy: keep
+spec:
+  accessModes:
+    - {{ .accessMode | quote }}
+  {{- with .storageClassName }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .size | quote }}
+{{- end }}
+{{- end }}

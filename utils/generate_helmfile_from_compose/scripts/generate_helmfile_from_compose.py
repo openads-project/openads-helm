@@ -20,7 +20,7 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 import jinja2
 import yaml
@@ -57,11 +57,23 @@ ROS_PARAM_FILE_MARKER = "ros__parameters"
 ROS_PARAM_FILE_NAME = "params.yml"
 HELPERS_TEMPLATE = "templates/_helpers.tpl"
 
-CHART_MAP_KEYS = {"excluded_profiles", "services"}
+CHART_MAP_KEYS = {"excluded_profiles", "services", "volumes"}
 SERVICE_MAPPING_KEYS = {
     "chart", "version", "values", "ros_params", "port_policies", "volume_policies",
     "inherit_defaults",
 }
+# Compose named volumes become PersistentVolumeClaims created by this release.
+VOLUMES_RELEASE = "volumes"
+VOLUME_SETTING_KEYS = {"size", "storage_class", "access_mode"}
+# Compose has no size or storage class; omitting the storage class selects the
+# cluster's default StorageClass.
+DEFAULT_VOLUME_SETTINGS = {"size": "10Gi", "access_mode": "ReadWriteOnce"}
+VOLUME_ACCESS_MODES = {
+    "ReadWriteOnce", "ReadOnlyMany", "ReadWriteMany", "ReadWriteOncePod",
+}
+STORAGE_QUANTITY = re.compile(r"\d+(?:\.\d+)?(?:[KMGTPE]i|[kMGTPE])?")
+# First openadservice version that mounts PersistentVolumeClaims.
+PVC_BASE_CHART_VERSION = "1.3.1"
 # Environment variables read when Helmfile runs.
 # Prefix for release and resource names, so several stacks share a namespace.
 NAME_PREFIX_ENV = "DEPLOYMENT_PREFIX"
@@ -134,6 +146,9 @@ class ConvertedService:
     runtime_command: list[str] | None = None
     runtime_args: list[str] | None = None
     uses_name_helper: bool = False
+    # Compose named volumes whose PersistentVolumeClaims the service mounts.
+    volume_claims: tuple[str, ...] = ()
+    warnings: list[str] = field(default_factory=list)
 
 
 class ComposeToHelmfileConverter:
@@ -157,6 +172,10 @@ class ComposeToHelmfileConverter:
         self.output_dir = output_dir.resolve()
         self.verbose = verbose
         self.chart_values_cache: dict[tuple[str, str], dict[str, Any]] = {}
+        # None if a fetched chart's PVC support is unknown.
+        self.chart_pvc_support: dict[tuple[str, str], bool | None] = {}
+        # Top-level volumes of the resolved Compose project.
+        self.compose_volumes: dict[str, Any] = {}
         self.registry_tags_cache: dict[str, list[str]] = {}
         self.raw_services: dict[str, dict[str, Any]] = {}
         self.resolved_services: dict[str, dict[str, Any]] = {}
@@ -241,6 +260,30 @@ class ComposeToHelmfileConverter:
         ):
             raise ConversionError("excluded_profiles must be a list of profile names")
         self.excluded_profiles = frozenset(excluded_profiles)
+        self.volume_settings = self.chart_map.get("volumes", {})
+        if not isinstance(self.volume_settings, dict):
+            raise ConversionError("volumes must be a mapping")
+        for name, settings in self.volume_settings.items():
+            if not isinstance(settings, dict):
+                raise ConversionError(f"volumes.{name}: settings must be a mapping")
+            unknown_keys = sorted(set(settings) - VOLUME_SETTING_KEYS)
+            if unknown_keys:
+                raise ConversionError(
+                    f"volumes.{name}: unknown keys: " + ", ".join(map(str, unknown_keys))
+                )
+            size = settings.get("size", DEFAULT_VOLUME_SETTINGS["size"])
+            if not isinstance(size, str) or not STORAGE_QUANTITY.fullmatch(size):
+                raise ConversionError(
+                    f"volumes.{name}: size must be a storage quantity such as 10Gi"
+                )
+            storage_class = settings.get("storage_class", "default")
+            if not isinstance(storage_class, str) or not storage_class:
+                raise ConversionError(f"volumes.{name}: storage_class must be a name")
+            if settings.get("access_mode", "ReadWriteOnce") not in VOLUME_ACCESS_MODES:
+                raise ConversionError(
+                    f"volumes.{name}: access_mode must be one of "
+                    + ", ".join(sorted(VOLUME_ACCESS_MODES))
+                )
 
         template_dir = Path(__file__).resolve().parent.parent / "templates"
         self.jinja_env = jinja2.Environment(
@@ -261,6 +304,13 @@ class ComposeToHelmfileConverter:
 
     def _volume_policy(self, service_name: str, target: str) -> str | None:
         return self._service_mapping(service_name).get("volume_policies", {}).get(target)
+
+    def _volume_setting(self, volume_name: str) -> dict[str, Any]:
+        return {
+            **DEFAULT_VOLUME_SETTINGS,
+            **self.volume_settings.get("_defaults", {}),
+            **self.volume_settings.get(volume_name, {}),
+        }
 
     @staticmethod
     def _merge_values(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
@@ -691,50 +741,80 @@ class ComposeToHelmfileConverter:
             raise ConversionError("chart archive must contain one root Chart.yaml")
         return roots[0]
 
-    @classmethod
-    def _chart_values(cls, archive: tarfile.TarFile, root: str) -> dict[str, Any]:
-        """Include the bundled base chart's defaults, then apply parent values."""
-        def read_yaml(path: str) -> dict[str, Any]:
-            try:
-                source = archive.extractfile(f"{root}/{path}")
-            except KeyError:
-                return {}
-            if source is None:
-                raise ConversionError(f"chart entry is not a file: {path}")
-            with source:
-                data = yaml.safe_load(source) or {}
-            if not isinstance(data, dict):
-                raise ConversionError(f"chart entry must be a mapping: {path}")
-            return data
+    @staticmethod
+    def _read_chart_yaml(
+        archive: tarfile.TarFile, root: str, path: str
+    ) -> dict[str, Any]:
+        try:
+            source = archive.extractfile(f"{root}/{path}")
+        except KeyError:
+            return {}
+        if source is None:
+            raise ConversionError(f"chart entry is not a file: {path}")
+        with source:
+            data = yaml.safe_load(source) or {}
+        if not isinstance(data, dict):
+            raise ConversionError(f"chart entry must be a mapping: {path}")
+        return data
 
-        values = read_yaml("values.yaml")
-        for dependency in read_yaml("Chart.yaml").get("dependencies", []):
+    @classmethod
+    def _bundled_base_charts(
+        cls, archive: tarfile.TarFile, root: str
+    ) -> Iterator[tuple[tarfile.TarFile, str]]:
+        """Yield the archive and root of each bundled openadservice dependency."""
+        for dependency in cls._read_chart_yaml(archive, root, "Chart.yaml").get(
+            "dependencies", []
+        ):
             name = dependency["name"]
             if dependency.get("alias", name) != VALUES_ROOT:
                 continue
-            base_values = None
             unpacked_root = f"{root}/charts/{name}"
             if f"{unpacked_root}/Chart.yaml" in archive.getnames():
-                base_values = cls._chart_values(archive, unpacked_root)
+                yield archive, unpacked_root
+                continue
+            for member in archive.getmembers():
+                if (
+                    not member.isfile()
+                    or PurePosixPath(member.name).parent != PurePosixPath(root) / "charts"
+                    or not PurePosixPath(member.name).name.startswith(f"{name}-")
+                    or not member.name.endswith(".tgz")
+                ):
+                    continue
+                with archive.extractfile(member) as source:
+                    with tarfile.open(fileobj=io.BytesIO(source.read()), mode="r:gz") as child:
+                        yield child, cls._archive_root(child)
+                break
             else:
-                for member in archive.getmembers():
-                    if (
-                        not member.isfile()
-                        or PurePosixPath(member.name).parent != PurePosixPath(root) / "charts"
-                        or not PurePosixPath(member.name).name.startswith(f"{name}-")
-                        or not member.name.endswith(".tgz")
-                    ):
-                        continue
-                    with archive.extractfile(member) as source:
-                        with tarfile.open(fileobj=io.BytesIO(source.read()), mode="r:gz") as child:
-                            base_values = cls._chart_values(child, cls._archive_root(child))
-                    break
-            if base_values is None:
                 raise ConversionError(f"chart has no bundled dependency: {name}")
+
+    @classmethod
+    def _chart_values(cls, archive: tarfile.TarFile, root: str) -> dict[str, Any]:
+        """Include the bundled base chart's defaults, then apply parent values."""
+        values = cls._read_chart_yaml(archive, root, "values.yaml")
+        for base_archive, base_root in cls._bundled_base_charts(archive, root):
+            base_values = cls._chart_values(base_archive, base_root)
             overrides = values.get(VALUES_ROOT, {})
             if isinstance(overrides, dict):
                 values[VALUES_ROOT] = cls._merge_values(base_values, overrides)
         return values
+
+    @classmethod
+    def _supports_pvc_volumes(
+        cls, archive: tarfile.TarFile, root: str
+    ) -> bool | None:
+        """Whether the chart's openadservice templates mount PVC volumes."""
+        if cls._read_chart_yaml(archive, root, "Chart.yaml").get("name") == VALUES_ROOT:
+            try:
+                source = archive.extractfile(f"{root}/templates/deployment.yaml")
+            except KeyError:
+                return None
+            if source is None:
+                return None
+            with source:
+                return b"persistentVolumeClaim" in source.read()
+        for base_archive, base_root in cls._bundled_base_charts(archive, root):
+            return cls._supports_pvc_volumes(base_archive, base_root)
+        return None
 
     def _chart_defaults(self, chart: ChartRef) -> dict[str, Any]:
         key = (chart.url, chart.version)
@@ -810,7 +890,11 @@ class ComposeToHelmfileConverter:
             raise ConversionError(f"expected one downloaded chart for {chart.url}")
         try:
             with tarfile.open(archives[0], mode="r:gz") as archive:
-                values = self._chart_values(archive, self._archive_root(archive))
+                root = self._archive_root(archive)
+                values = self._chart_values(archive, root)
+                self.chart_pvc_support[(chart.url, chart.version)] = (
+                    self._supports_pvc_volumes(archive, root)
+                )
         except (OSError, tarfile.TarError, yaml.YAMLError) as exc:
             raise ConversionError(
                 f"cannot read chart {chart.url} {chart.version}: {exc}"
@@ -1474,6 +1558,108 @@ class ComposeToHelmfileConverter:
             })
         return volumes
 
+    def _claim_name(self, volume_name: str) -> str:
+        """Prefixed PersistentVolumeClaim name of a Compose named volume."""
+        return (
+            "{{ tpl $prefixedName (list (env " + self._go_string(NAME_PREFIX_ENV)
+            + ") " + self._go_string(self._sanitize_name(volume_name)) + ") | quote }}"
+        )
+
+    def _named_volumes(
+        self, service_name: str, service: dict[str, Any], chart: ChartRef
+    ) -> tuple[list[dict[str, Any]], dict[str, str], list[str]]:
+        """Mount Compose named volumes as PersistentVolumeClaims.
+
+        Returns the chart volumes, the Compose volume of each generated claim
+        by mount path, and warnings for volumes that are not converted.
+        """
+        volumes: list[dict[str, Any]] = []
+        claims: dict[str, str] = {}
+        warnings: list[str] = []
+        tmpfs = service.get("tmpfs") or []
+        for target in [tmpfs] if isinstance(tmpfs, str) else tmpfs:
+            warnings.append(f"tmpfs {target} is not converted")
+        for volume in service.get("volumes", []):
+            if not isinstance(volume, dict) or volume.get("type") not in ("volume", "tmpfs"):
+                continue
+            target = str(volume.get("target", ""))
+            source = volume.get("source")
+            if volume["type"] == "tmpfs":
+                warnings.append(f"tmpfs {target} is not converted")
+                continue
+            if not source:
+                warnings.append(f"anonymous volume {target} is not converted")
+                continue
+            definition = self.compose_volumes.get(source) or {}
+            if definition.get("driver", "local") != "local" or definition.get("driver_opts"):
+                warnings.append(
+                    f"volume {source} at {target} uses a volume driver and is not converted"
+                )
+                continue
+            if self.chart_pvc_support.get((chart.url, chart.version)) is False:
+                warnings.append(
+                    f"volume {source} at {target} is not converted: chart {chart.url} "
+                    f"{chart.version} cannot mount PersistentVolumeClaims "
+                    f"(requires {VALUES_ROOT} >= {PVC_BASE_CHART_VERSION})"
+                )
+                continue
+            if definition.get("external"):
+                # Compose does not create external volumes; neither does the generator.
+                claim = self._sanitize_name(str(definition.get("name") or source))
+            else:
+                claim = self._claim_name(source)
+                claims[target] = source
+            mount: dict[str, Any] = {"mountPath": target, "persistentVolumeClaim": claim}
+            options = volume.get("volume") or {}
+            sub_path = str(options.get("subpath") or "").strip()
+            if sub_path:
+                if (
+                    PurePosixPath(sub_path).is_absolute()
+                    or ".." in PurePosixPath(sub_path).parts
+                ):
+                    raise ConversionError(
+                        f"{service_name}: volume subpath must be relative: {sub_path}"
+                    )
+                mount["persistentVolumeClaimPath"] = sub_path
+            if volume.get("read_only"):
+                mount["readOnly"] = True
+            volumes.append(mount)
+        return volumes, claims, warnings
+
+    def _volume_claims(self, services: list[ConvertedService]) -> list[dict[str, Any]]:
+        """Collect one PersistentVolumeClaim per mounted Compose named volume."""
+        releases: dict[str, list[str]] = {}
+        for service in services:
+            for volume_name in service.volume_claims:
+                releases.setdefault(volume_name, []).append(service.release_name)
+        claims: list[dict[str, Any]] = []
+        volume_names: dict[str, str] = {}
+        for volume_name in sorted(releases):
+            name = self._sanitize_name(volume_name)
+            if volume_names.setdefault(name, volume_name) != volume_name:
+                raise ConversionError(
+                    f"Compose volumes {volume_names[name]} and {volume_name} "
+                    f"produce the same claim name {name}"
+                )
+            settings = self._volume_setting(volume_name)
+            claims.append({
+                "name": name,
+                "releases": sorted(releases[volume_name]),
+                "size": settings["size"],
+                "access_mode": settings["access_mode"],
+                "storage_class": settings.get("storage_class"),
+            })
+        if claims and any(
+            service.release_name == VOLUMES_RELEASE
+            or PurePosixPath(service.values_dir).parts[0] == VOLUMES_RELEASE
+            for service in services
+        ):
+            raise ConversionError(
+                f"the release name and directory '{VOLUMES_RELEASE}' are reserved "
+                "for Compose volumes"
+            )
+        return claims
+
     def _convert_service(
         self, service_name: str, service: dict[str, Any]
     ) -> ConvertedService:
@@ -1527,6 +1713,10 @@ class ComposeToHelmfileConverter:
             runtime_targets={volume["mountPath"] for volume in runtime_volumes},
         )
         volumes.extend(runtime_volumes)
+        named_volumes, claim_sources, volume_warnings = self._named_volumes(
+            service_name, service, chart,
+        )
+        volumes.extend(named_volumes)
         environment = self._environment(
             service_name, service, defaults, ignored_keys=set()
         )
@@ -1614,6 +1804,16 @@ class ComposeToHelmfileConverter:
                     volume["hostPath"] = self._host_path_value(
                         self.compose_dir / host_path
                     )
+        # Chart map volumes can replace a claim mount.
+        volume_claims = tuple(sorted({
+            source
+            for target, source in claim_sources.items()
+            if any(
+                volume.get("mountPath") == target
+                and volume.get("persistentVolumeClaim") == self._claim_name(source)
+                for volume in values.get("volumes", [])
+            )
+        }))
 
         raw_service = self.raw_services.get(service_name, {})
         raw_environment = self._environment_mapping(raw_service.get("environment"))
@@ -1657,13 +1857,30 @@ class ComposeToHelmfileConverter:
                 if any(self._contains_host_expression(item) for item in raw_command)
                 else None
             ),
+            uses_name_helper=bool(volume_claims),
+            volume_claims=volume_claims,
+            warnings=volume_warnings,
         )
 
     def _render_helmfile(
-        self, services: list[ConvertedService]
+        self,
+        services: list[ConvertedService],
+        volume_claims: list[dict[str, Any]] | None = None,
     ) -> str:
         template = self.jinja_env.get_template("helmfile.j2")
-        return template.render(services=services, prefix_env=NAME_PREFIX_ENV)
+        return template.render(
+            services=services,
+            prefix_env=NAME_PREFIX_ENV,
+            volumes_release=VOLUMES_RELEASE if volume_claims else None,
+        )
+
+    def _render_volumes(self, volume_claims: list[dict[str, Any]]) -> str:
+        template = self.jinja_env.get_template("volumes.yaml.gotmpl.j2")
+        return template.render(
+            claims=volume_claims,
+            helper=os.path.relpath(HELPERS_TEMPLATE, VOLUMES_RELEASE),
+            prefix_env=NAME_PREFIX_ENV,
+        )
 
     def _render_services(self, services: list[ConvertedService]) -> str:
         template = self.jinja_env.get_template("services.yaml.gotmpl.j2")
@@ -1924,6 +2141,7 @@ class ComposeToHelmfileConverter:
         )
         full_services = full_config["services"]
         self.resolved_services = full_services
+        self.compose_volumes = full_config.get("volumes") or {}
         if self.verbose:
             print("Compose services: " + ", ".join(sorted(full_services)))
 
@@ -1950,6 +2168,10 @@ class ComposeToHelmfileConverter:
                 service = self._convert_service(name, full_services[name])
                 converted.append(service)
                 statuses.append(("✅", name, service.values_dir, ""))
+                statuses.extend(
+                    ("⚠", name, service.values_dir, warning)
+                    for warning in service.warnings
+                )
             except ChartUnavailableError as exc:
                 statuses.append(("❌", name, "failed", str(exc)))
                 fatal_errors.append(str(exc))
@@ -1971,14 +2193,25 @@ class ComposeToHelmfileConverter:
             )
         )
 
+        volume_claims = self._volume_claims(converted)
+
         artifacts: dict[Path, str] = {
-            Path("helmfile.yaml"): self._render_helmfile(converted),
+            Path("helmfile.yaml"): self._render_helmfile(converted, volume_claims),
             Path("environments/services.yaml.gotmpl"): self._render_services(converted),
         }
-        if any(service.uses_name_helper for service in converted):
+        if volume_claims or any(service.uses_name_helper for service in converted):
             artifacts[Path(HELPERS_TEMPLATE)] = self.jinja_env.loader.get_source(
                 self.jinja_env, "_helpers.tpl",
             )[0]
+        if volume_claims:
+            artifacts[Path(VOLUMES_RELEASE) / "values.yaml.gotmpl"] = (
+                self._render_volumes(volume_claims)
+            )
+            for template in self.jinja_env.list_templates():
+                if template.startswith("volumes-chart/"):
+                    artifacts[
+                        Path(VOLUMES_RELEASE) / "chart" / template.removeprefix("volumes-chart/")
+                    ] = self.jinja_env.loader.get_source(self.jinja_env, template)[0]
         for service in converted:
             artifacts[
                 Path(service.values_dir) / "values.yaml.gotmpl"

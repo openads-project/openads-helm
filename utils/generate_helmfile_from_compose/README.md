@@ -45,6 +45,10 @@ A special chart map file can be passed to the generator via `--chart-map CHART_M
 | | `copy` (default): copies the source to the Helmfile bundle; mounts as `configMap` (text files < 256 KiB) or `hostPath` |
 | | `bind`: mounts the source from `${PROJECT_PATH}` on the node as `hostPath`; needed for writable or shared mounts |
 | `services.<compose-service-name>.ros_params` | overrides single ROS parameters of the mounted parameter file; appended under the original node selectors so they override the copied file; values may use Compose interpolation such as `${VAR:-default}` |
+| `volumes._defaults` | defaults for the volume settings below; volume-specific settings take precedence |
+| `volumes.<compose-volume-name>.size` | requested storage of the PersistentVolumeClaim (default: `10Gi`) |
+| `volumes.<compose-volume-name>.storage_class` | StorageClass of the PersistentVolumeClaim (default: the cluster's default StorageClass) |
+| `volumes.<compose-volume-name>.access_mode` | access mode of the PersistentVolumeClaim (default: `ReadWriteOnce`, which allows all pods on one node to share the claim) |
 
 ```yaml
 excluded_profiles: []
@@ -82,7 +86,30 @@ services: {}
   # monitoring.rviz-carla:
   #   volume_policies:
   #     /docker-ros/ws/monitoring-volume: bind
+
+volumes: {}
+  # <compose-volume-name>:
+  #   size: <storage-quantity>
+  #   storage_class: <storage-class-name>
+  #   access_mode: ReadWriteOnce|ReadOnlyMany|ReadWriteMany|ReadWriteOncePod
+  # --- for example ---
+  # _defaults:
+  #   storage_class: local-path
+  # postgres-data:
+  #   size: 50Gi
 ```
+
+### Volumes
+
+| Compose | Helmfile |
+| --- | --- |
+| bind mount | `configMap` or `hostPath`, see `volume_policies` above |
+| `image` volume | `image` volume |
+| named volume | PersistentVolumeClaim `${DEPLOYMENT_PREFIX}-<compose-volume-name>`, created by the release `${DEPLOYMENT_PREFIX}-volumes` while any service mounting it is enabled; services share one claim per volume |
+| `external` named volume | existing PersistentVolumeClaim named after the volume's Compose `name`; not created |
+| anonymous volume, `tmpfs` | not converted; reported as a warning |
+
+Claims are annotated with `helm.sh/resource-policy: keep`, so their data survives an uninstall like with `docker compose down` without `--volumes`; delete a claim with `kubectl delete pvc <name>`. Mounting claims requires service charts based on `openadservice` >= 1.3.1; named volumes of services with older charts are not converted and reported as a warning.
 
 ## CI Integration
 
