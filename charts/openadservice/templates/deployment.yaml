@@ -173,7 +173,7 @@ spec:
           subPath: "{{ $values.rosParamFileMountPath | base }}"
         {{- end }}
         {{- range $values.volumes }}
-        {{- if or (and .data (not (empty (tpl .data $ctx)))) .hostPath .configMapName .image }}
+        {{- if or (and .data (not (empty (tpl .data $ctx)))) .hostPath .configMapName .image .persistentVolumeClaim }}
         - name: "{{ include "openadservice.volumeName" .mountPath }}"
           mountPath: "{{ .mountPath }}"
         {{- if or .data .configMapName }}
@@ -182,6 +182,12 @@ spec:
         {{- with .imagePath }}
           subPath: "{{ . }}"
         {{- end }}
+        {{- else if .persistentVolumeClaim }}
+        {{- with .persistentVolumeClaimPath }}
+          subPath: "{{ . }}"
+        {{- end }}
+        {{- end }}
+        {{- if or .image .readOnly }}
           readOnly: true
         {{- end }}
         {{- end }}
@@ -216,7 +222,7 @@ spec:
           name: "{{ include "openadservice.rfc1123CompliantName" (printf "%s-%s" $name ($values.rosParamFileMountPath | base)) }}"
       {{- end }}
       {{- range $values.volumes }}
-      {{- if or (and .data (not (empty (tpl .data $ctx)))) .hostPath .configMapName .image }}
+      {{- if or (and .data (not (empty (tpl .data $ctx)))) .hostPath .configMapName .image .persistentVolumeClaim }}
       - name: "{{ include "openadservice.volumeName" .mountPath }}"
       {{- if .data }}
         configMap:
@@ -231,6 +237,9 @@ spec:
         image:
           reference: "{{ tpl .image $ctx }}"
           pullPolicy: "{{ $values.imagePullPolicy }}"
+      {{- else if .persistentVolumeClaim }}
+        persistentVolumeClaim:
+          claimName: "{{ tpl .persistentVolumeClaim $ctx }}"
       {{- end }}
       {{- end }}
       {{- end }}
