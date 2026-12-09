@@ -1,0 +1,12 @@
+{{ "{{" }}- $prefixedName := readFile {{ helper | go_string }} -{{ "}}" }}
+# create a claim while any service mounting it is enabled.
+persistentVolumeClaims:
+{% for claim in claims %}
+  - name: {{ "{{" }} tpl $prefixedName (list (env {{ prefix_env | go_string }}) {{ claim.name | go_string }}) | quote {{ "}}" }}
+    enabled: {{ "{{" }} or{% for release in claim.releases %} (index .Values.serviceEnabled {{ release | go_string }} "enabled"){% endfor %} {{ "}}" }}
+    size: {{ claim.size | yaml_scalar }}
+    accessMode: {{ claim.access_mode }}
+{% if claim.storage_class %}
+    storageClassName: {{ claim.storage_class | yaml_scalar }}
+{% endif %}
+{% endfor %}

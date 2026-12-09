@@ -119,6 +119,47 @@ class ComposeFixtureIntegrationTest(unittest.TestCase):
             self.assertFalse(any(output_dir.rglob(".env")))
 
     @unittest.skipUnless(shutil.which("docker"), "docker compose is required")
+    def test_named_volumes_become_persistent_volume_claims(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            compose_file = root / "compose.yaml"
+            compose_file.write_text(
+                "services:\n"
+                "  db:\n"
+                "    image: ghcr.io/example/db:v1.0.0\n"
+                "    volumes: [db_data:/data, cache:/cache:ro]\n"
+                "    tmpfs: [/tmp]\n"
+                "volumes:\n"
+                "  db_data:\n"
+                "  cache:\n"
+                "    external: true\n"
+                "    name: shared_cache\n",
+                encoding="utf-8",
+            )
+            (root / ".env").write_text("", encoding="utf-8")
+            generator = ComposeToHelmfileConverter(compose_file, [], root / "generated")
+            with (
+                patch.object(generator, "_chart_defaults", return_value={}),
+                patch("builtins.print") as output,
+            ):
+                generator.convert()
+
+            db = (root / "generated/db/values.yaml.gotmpl").read_text()
+            self.assertIn(
+                "persistentVolumeClaim: "
+                '{{ tpl $prefixedName (list (env "DEPLOYMENT_PREFIX") "db-data") | quote }}',
+                db,
+            )
+            self.assertIn("persistentVolumeClaim: shared-cache\n    readOnly: true", db)
+            claims = (root / "generated/volumes/values.yaml.gotmpl").read_text()
+            self.assertIn('"db-data"', claims)
+            self.assertNotIn("shared-cache", claims)
+            self.assertIn("chart: ./volumes/chart", (root / "generated/helmfile.yaml").read_text())
+            self.assertTrue(any(
+                "tmpfs /tmp is not converted" in str(call) for call in output.call_args_list
+            ))
+
+    @unittest.skipUnless(shutil.which("docker"), "docker compose is required")
     def test_refuses_to_export_compose_dotenv_mount(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)

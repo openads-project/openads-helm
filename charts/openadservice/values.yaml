@@ -127,7 +127,7 @@ rosParamFileMountPath: null
 # Templates use the merged per-instance context and can reference values such as {{ .Values.name }}.
 rosParamFileData: null
 
-# volumes is a list of maps for hostPath, inline or existing ConfigMap, or image volumes
+# volumes is a list of maps for hostPath, inline or existing ConfigMap, image, or PersistentVolumeClaim volumes
 volumes: []
 # - mountPath:      # container mount path (for `hostPath` volumes)
 #   hostPath:       # host path
@@ -139,6 +139,11 @@ volumes: []
 # - mountPath:      # container mount path (for `image` volumes)
 #   image:          # OCI image reference
 #   imagePath:      # optional relative path inside the image
+# - mountPath:                  # container mount path (for existing `persistentVolumeClaim` volumes)
+#   persistentVolumeClaim:      # existing PersistentVolumeClaim name
+#   persistentVolumeClaimPath:  # optional relative path inside the volume
+# `readOnly: true` mounts `hostPath` and `persistentVolumeClaim` volumes read-only.
+# ConfigMap and image volumes are always mounted read-only.
 
 # overrides are merged into generated resources after applying the values above; maps merge recursively and lists are replaced
 overrides:

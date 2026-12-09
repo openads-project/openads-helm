@@ -561,7 +561,7 @@ class HostEnvironmentRenderingTest(unittest.TestCase):
                         add_file(child, "openadservice/Chart.yaml", "name: openadservice\n")
                         add_file(child, "openadservice/values.yaml", yaml.safe_dump(base_values))
                     child_bytes = child_data.getvalue()
-                    entry = tarfile.TarInfo("service/charts/openadservice-1.3.0.tgz")
+                    entry = tarfile.TarInfo("service/charts/openadservice-1.3.1.tgz")
                     entry.size = len(child_bytes)
                     archive.addfile(entry, io.BytesIO(child_bytes))
                 else:
@@ -886,12 +886,12 @@ class HostEnvironmentRenderingTest(unittest.TestCase):
             self.converter._convert_service("router", {"image": "example.test/router:1"})
 
     def test_base_chart_takes_values_at_top_level(self) -> None:
-        chart = ChartRef("oci://example.test/openadservice", "1.3.0")
+        chart = ChartRef("oci://example.test/openadservice", "1.3.1")
         base_values = {"name": None, "gpu": False, "ports": []}
 
         def fetch(command, **kwargs):
             destination = Path(command[command.index("--destination") + 1])
-            with tarfile.open(destination / "openadservice-1.3.0.tgz", "w:gz") as archive:
+            with tarfile.open(destination / "openadservice-1.3.1.tgz", "w:gz") as archive:
                 for name, content in (
                     ("openadservice/Chart.yaml", "name: openadservice\n"),
                     ("openadservice/values.yaml", yaml.safe_dump(base_values)),
@@ -930,7 +930,7 @@ class HostEnvironmentRenderingTest(unittest.TestCase):
         source.write_text("/**:\n  ros__parameters:\n    timeout_s: 1.0\n")
         for chart, indent in (
             (ChartRef("oci://example.test/service", "1.0.0"), 2),
-            (ChartRef("oci://example.test/openadservice", "1.3.0"), 0),
+            (ChartRef("oci://example.test/openadservice", "1.3.1"), 0),
         ):
             with self.subTest(chart=chart.url):
                 service = ConvertedService(
@@ -1155,6 +1155,254 @@ class HostEnvironmentRenderingTest(unittest.TestCase):
             values_dir="openadstack/essentials/triton-server",
         )
         self.assertIn("version: '26.05'", self.converter._render_helmfile([service]))
+
+    @staticmethod
+    def _claim(name: str) -> str:
+        return f'{{{{ tpl $prefixedName (list (env "DEPLOYMENT_PREFIX") "{name}") | quote }}}}'
+
+    def test_named_volumes_mount_prefixed_claims(self) -> None:
+        self.converter.compose_volumes = {
+            "app_data": {"name": "project_app_data"},
+            "ext": {"name": "pre_existing", "external": True},
+            "nfs": {"name": "project_nfs", "driver_opts": {"type": "nfs"}},
+        }
+        with patch.object(self.converter, "_chart_defaults", return_value={}):
+            service = self.converter._convert_service("api", {
+                "image": "ghcr.io/example/api:v1.0.0",
+                "tmpfs": ["/tmp"],
+                "volumes": [
+                    {"type": "volume", "source": "app_data", "target": "/data", "volume": {}},
+                    {
+                        "type": "volume", "source": "app_data", "target": "/logs",
+                        "read_only": True, "volume": {"subpath": "logs"},
+                    },
+                    {"type": "volume", "source": "ext", "target": "/ext", "volume": {}},
+                    {"type": "volume", "source": "nfs", "target": "/nfs", "volume": {}},
+                    {"type": "volume", "target": "/anonymous", "volume": {}},
+                    {"type": "tmpfs", "target": "/scratch"},
+                ],
+            })
+
+        self.assertEqual(service.values["volumes"], [
+            {"mountPath": "/data", "persistentVolumeClaim": self._claim("app-data")},
+            {
+                "mountPath": "/logs", "persistentVolumeClaim": self._claim("app-data"),
+                "persistentVolumeClaimPath": "logs", "readOnly": True,
+            },
+            # external volumes are neither prefixed nor created
+            {"mountPath": "/ext", "persistentVolumeClaim": "pre-existing"},
+        ])
+        self.assertEqual(service.volume_claims, ("app_data",))
+        self.assertTrue(service.uses_name_helper)
+        self.assertEqual(service.warnings, [
+            "tmpfs /tmp is not converted",
+            "volume nfs at /nfs uses a volume driver and is not converted",
+            "anonymous volume /anonymous is not converted",
+            "tmpfs /scratch is not converted",
+        ])
+        values = self.converter._render_values(service)
+        self.assertTrue(values.startswith('{{- $prefixedName := readFile "../../templates/_helpers.tpl" -}}'))
+        self.assertIn(f"persistentVolumeClaim: {self._claim('app-data')}", values)
+
+    def test_rejects_absolute_named_volume_subpath(self) -> None:
+        with (
+            patch.object(self.converter, "_chart_defaults", return_value={}),
+            self.assertRaisesRegex(ConversionError, "api: volume subpath must be relative"),
+        ):
+            self.converter._convert_service("api", {
+                "image": "ghcr.io/example/api:v1.0.0",
+                "volumes": [{
+                    "type": "volume", "source": "data", "target": "/data",
+                    "volume": {"subpath": "../data"},
+                }],
+            })
+
+    def test_chart_without_pvc_support_leaves_named_volume_unmounted(self) -> None:
+        self.converter.chart_pvc_support[("oci://ghcr.io/example/api/helm/api", "1.0.0")] = False
+        with patch.object(self.converter, "_chart_defaults", return_value={}):
+            service = self.converter._convert_service("api", {
+                "image": "ghcr.io/example/api:v1.0.0",
+                "volumes": [{"type": "volume", "source": "data", "target": "/data", "volume": {}}],
+            })
+
+        self.assertNotIn("volumes", service.values)
+        self.assertEqual(service.volume_claims, ())
+        self.assertFalse(service.uses_name_helper)
+        self.assertEqual(len(service.warnings), 1)
+        self.assertIn("cannot mount PersistentVolumeClaims (requires openadservice >= 1.3.1)", service.warnings[0])
+
+    def test_detects_pvc_support_of_bundled_base_chart(self) -> None:
+        def add_file(archive, name, content):
+            data = content.encode()
+            entry = tarfile.TarInfo(name)
+            entry.size = len(data)
+            archive.addfile(entry, io.BytesIO(data))
+
+        def chart_archive(deployment: str | None, bundled: bool) -> tarfile.TarFile:
+            data = io.BytesIO()
+            with tarfile.open(fileobj=data, mode="w:gz") as archive:
+                add_file(archive, "service/Chart.yaml", yaml.safe_dump({
+                    "name": "service", "dependencies": [{"name": "openadservice"}],
+                }))
+                if bundled:
+                    child_data = io.BytesIO()
+                    with tarfile.open(fileobj=child_data, mode="w:gz") as child:
+                        add_file(child, "openadservice/Chart.yaml", "name: openadservice\n")
+                        if deployment is not None:
+                            add_file(child, "openadservice/templates/deployment.yaml", deployment)
+                    child_bytes = child_data.getvalue()
+                    entry = tarfile.TarInfo("service/charts/openadservice-1.3.1.tgz")
+                    entry.size = len(child_bytes)
+                    archive.addfile(entry, io.BytesIO(child_bytes))
+                else:
+                    add_file(archive, "service/charts/openadservice/Chart.yaml", "name: openadservice\n")
+                    if deployment is not None:
+                        add_file(
+                            archive, "service/charts/openadservice/templates/deployment.yaml",
+                            deployment,
+                        )
+            data.seek(0)
+            return tarfile.open(fileobj=data, mode="r:gz")
+
+        for deployment, expected in (
+            ("persistentVolumeClaim:\n  claimName: x\n", True),
+            ("hostPath:\n  path: /x\n", False),
+            (None, None),
+        ):
+            for bundled in (False, True):
+                with self.subTest(expected=expected, bundled=bundled):
+                    with chart_archive(deployment, bundled) as archive:
+                        self.assertIs(
+                            ComposeToHelmfileConverter._supports_pvc_volumes(archive, "service"),
+                            expected,
+                        )
+
+    def test_shared_named_volume_creates_one_claim_release(self) -> None:
+        root = Path(self.temp_dir.name)
+        chart_map = root / "volumes-chart-map.yaml"
+        chart_map.write_text(yaml.safe_dump({
+            "services": {"worker": {"values": {"openadservice": {"volumes": [
+                {"mountPath": "/replaced", "hostPath": "/srv/replaced"},
+            ]}}}},
+            "volumes": {
+                "_defaults": {"storage_class": "local-path"},
+                "db_data": {"size": "20Gi", "access_mode": "ReadWriteOncePod"},
+            },
+        }))
+        converter = ComposeToHelmfileConverter(
+            compose_file=root / "compose.yml", profiles=[],
+            output_dir=root / "output", env_file=root / ".env", chart_map=chart_map,
+        )
+        converter.compose_file.write_text("services: {}\n", encoding="utf-8")
+        converter.env_file.write_text("", encoding="utf-8")
+        services = {
+            "db": {
+                "image": "ghcr.io/example/db:v1.0.0",
+                "volumes": [
+                    {"type": "volume", "source": "db_data", "target": "/data", "volume": {}},
+                    {"type": "volume", "source": "shared", "target": "/shared", "volume": {}},
+                ],
+            },
+            "worker": {
+                "image": "ghcr.io/example/worker:v1.0.0",
+                "volumes": [
+                    {"type": "volume", "source": "shared", "target": "/shared", "volume": {}},
+                    {"type": "volume", "source": "unused", "target": "/replaced", "volume": {}},
+                ],
+            },
+        }
+        with (
+            patch.object(converter, "_discover_raw_services", return_value={
+                "db": {}, "worker": {"profiles": ["eval"]},
+            }),
+            patch.object(converter, "_resolve_compose", return_value={
+                "services": services,
+                "volumes": {name: {"name": f"project_{name}"} for name in ("db_data", "shared", "unused")},
+            }),
+            patch.object(converter, "_chart_defaults", return_value={}),
+            patch("builtins.print"),
+        ):
+            converter.convert()
+
+        output = converter.output_dir
+        helmfile = (output / "helmfile.yaml").read_text()
+        self.assertIn(
+            "\n# Compose named volumes\n"
+            "- name: '{{ printf \"%s-volumes\" (env \"DEPLOYMENT_PREFIX\") | trimPrefix \"-\" }}'\n"
+            "  chart: ./volumes/chart\n"
+            "  values: [volumes/values.yaml.gotmpl]\n",
+            helmfile,
+        )
+        self.assertLess(helmfile.index("# Compose named volumes"), helmfile.index("# db"))
+        self.assertEqual(
+            (output / "volumes/values.yaml.gotmpl").read_text(),
+            '{{- $prefixedName := readFile "../templates/_helpers.tpl" -}}\n'
+            "# create a claim while any service mounting it is enabled.\n"
+            "persistentVolumeClaims:\n"
+            f"  - name: {self._claim('db-data')}\n"
+            '    enabled: {{ or (index .Values.serviceEnabled "db" "enabled") }}\n'
+            "    size: 20Gi\n"
+            "    accessMode: ReadWriteOncePod\n"
+            "    storageClassName: local-path\n"
+            f"  - name: {self._claim('shared')}\n"
+            '    enabled: {{ or (index .Values.serviceEnabled "db" "enabled") '
+            '(index .Values.serviceEnabled "worker" "enabled") }}\n'
+            "    size: 10Gi\n"
+            "    accessMode: ReadWriteOnce\n"
+            "    storageClassName: local-path\n",
+        )
+        for path in ("Chart.yaml", "values.yaml", "templates/persistentvolumeclaims.yaml"):
+            self.assertTrue((output / "volumes/chart" / path).is_file(), path)
+        self.assertTrue((output / "templates/_helpers.tpl").is_file())
+        worker = (output / "other/worker/values.yaml.gotmpl").read_text()
+        self.assertIn("hostPath: /srv/replaced", worker)
+        self.assertNotIn('"unused"', worker)
+
+    def test_without_named_volumes_no_claim_release_is_generated(self) -> None:
+        service = ConvertedService(
+            name="api", release_name="api",
+            chart=ChartRef("oci://example.test/api", "1.0.0"), values_dir="api",
+        )
+        self.assertEqual(self.converter._volume_claims([service]), [])
+        self.assertNotIn("volumes", self.converter._render_helmfile([service], []))
+
+    def test_volume_claims_reject_name_collisions(self) -> None:
+        def service(release_name: str, values_dir: str, claims: tuple[str, ...]) -> ConvertedService:
+            return ConvertedService(
+                name=release_name, release_name=release_name,
+                chart=ChartRef("oci://example.test/api", "1.0.0"),
+                values_dir=values_dir, volume_claims=claims,
+            )
+
+        for services, message in (
+            ([service("a", "a", ("data_dir",)), service("b", "b", ("data-dir",))],
+             "data-dir and data_dir produce the same claim name data-dir"),
+            ([service("volumes", "volumes", ("data",))], "reserved for Compose volumes"),
+            ([service("api", "volumes/api", ("data",))], "reserved for Compose volumes"),
+        ):
+            with self.subTest(message=message):
+                with self.assertRaisesRegex(ConversionError, message):
+                    self.converter._volume_claims(services)
+
+    def test_rejects_invalid_volume_settings(self) -> None:
+        root = Path(self.temp_dir.name)
+        chart_map = root / "volume-settings.yaml"
+        for volumes, message in (
+            ([], "volumes must be a mapping"),
+            ({"data": None}, "volumes.data: settings must be a mapping"),
+            ({"data": {"policy": "keep"}}, "volumes.data: unknown keys: policy"),
+            ({"data": {"size": 10}}, "volumes.data: size must be a storage quantity"),
+            ({"data": {"size": "10 GB"}}, "volumes.data: size must be a storage quantity"),
+            ({"_defaults": {"storage_class": ""}}, "volumes._defaults: storage_class must be a name"),
+            ({"data": {"access_mode": "RWO"}}, "volumes.data: access_mode must be one of"),
+        ):
+            with self.subTest(volumes=volumes):
+                chart_map.write_text(yaml.safe_dump({"volumes": volumes}))
+                with self.assertRaisesRegex(ConversionError, message):
+                    ComposeToHelmfileConverter(
+                        compose_file=root / "compose.yml", profiles=[],
+                        output_dir=root / "output", chart_map=chart_map,
+                    )
 
 
 if __name__ == "__main__":

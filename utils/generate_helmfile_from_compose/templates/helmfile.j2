@@ -4,6 +4,13 @@ environments:
       - environments/services.yaml.gotmpl
 ---
 releases:
+{% if volumes_release %}
+
+# Compose named volumes
+- name: '{{ "{{" }} printf "%s-{{ volumes_release }}" (env {{ prefix_env | go_string }}) | trimPrefix "-" {{ "}}" }}'
+  chart: ./{{ volumes_release }}/chart
+  values: [{{ volumes_release }}/values.yaml.gotmpl]
+{% endif %}
 {% for service in services %}
 
 # {{ service.release_name }}
