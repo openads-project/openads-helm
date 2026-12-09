@@ -13,7 +13,8 @@ context exposes these merged values and Helm's built-in objects to tpl calls bel
 {{- $_ := set $values "name" $name }}
 {{- if and $values.enable $values.enableJob }}
 {{- $ctx := dict "Values" $values "Release" $.Release "Chart" $.Chart "Capabilities" $.Capabilities "Files" $.Files "Template" $.Template }}
-{{- include "openadservice.applyOverrides" (dict "manifest" (include "openadservice.job" $ctx) "overrides" $values.overrides.job) }}
+{{- $jobOverrides := mergeOverwrite (dict "spec" (dict "template" (dict "spec" (dict "restartPolicy" "Never")))) ($values.overrides.job | default dict) }}
+{{- include "openadservice.applyOverrides" (dict "manifest" (include "openadservice.job" $ctx) "overrides" $jobOverrides) }}
 {{- end }}
 {{- end }}
 
@@ -23,6 +24,8 @@ and Helm replaces the Job with a new one whenever the suffix changes: the releas
 revision if job.rerunOnEveryUpgrade is set, otherwise a hash of the pod template
 and the Job's overrides. Its pods keep the `app.kubernetes.io/name` label of the
 service, so Services select them as they would select the Deployment's pods.
+Its pods restart `Never`, which is merged in as a default of `overrides.job` above,
+so the pod template stays identical to the Deployment's.
 
 Examples:
   name "ros-recording", job.rerunOnEveryUpgrade: true, revision 3 -> "ros-recording-r3"
@@ -32,7 +35,7 @@ Examples:
 {{- $values := .Values }}
 {{- $name := $values.name }}
 {{- $ctx := . }}
-{{- $podTemplate := include "openadservice.podTemplate" (dict "context" $ctx "restartPolicy" "Never") }}
+{{- $podTemplate := include "openadservice.podTemplate" $ctx }}
 {{- $jobSuffix := printf "r%v" .Release.Revision }}
 {{- if not $values.job.rerunOnEveryUpgrade }}
 {{- $jobSuffix = sha256sum (printf "%s\n%s" $podTemplate (toJson $values.overrides.job)) | trunc 8 }}
@@ -53,5 +56,5 @@ spec:
   ttlSecondsAfterFinished: {{ $values.job.ttlSecondsAfterFinished }}
   {{- end }}
   template:
-    {{- $podTemplate | nindent 4 }}
+{{- $podTemplate }}
 {{- end }}

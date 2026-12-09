@@ -44,5 +44,5 @@ spec:
     matchLabels:
       app.kubernetes.io/name: "{{ $name }}"
   template:
-    {{- include "openadservice.podTemplate" (dict "context" $ctx) | nindent 4 }}
+{{- include "openadservice.podTemplate" $ctx }}
 {{- end }}
