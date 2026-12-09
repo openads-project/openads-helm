@@ -561,7 +561,7 @@ class HostEnvironmentRenderingTest(unittest.TestCase):
                         add_file(child, "openadservice/Chart.yaml", "name: openadservice\n")
                         add_file(child, "openadservice/values.yaml", yaml.safe_dump(base_values))
                     child_bytes = child_data.getvalue()
-                    entry = tarfile.TarInfo("service/charts/openadservice-1.3.1.tgz")
+                    entry = tarfile.TarInfo("service/charts/openadservice-1.3.2.tgz")
                     entry.size = len(child_bytes)
                     archive.addfile(entry, io.BytesIO(child_bytes))
                 else:
@@ -886,12 +886,12 @@ class HostEnvironmentRenderingTest(unittest.TestCase):
             self.converter._convert_service("router", {"image": "example.test/router:1"})
 
     def test_base_chart_takes_values_at_top_level(self) -> None:
-        chart = ChartRef("oci://example.test/openadservice", "1.3.1")
+        chart = ChartRef("oci://example.test/openadservice", "1.3.2")
         base_values = {"name": None, "gpu": False, "ports": []}
 
         def fetch(command, **kwargs):
             destination = Path(command[command.index("--destination") + 1])
-            with tarfile.open(destination / "openadservice-1.3.1.tgz", "w:gz") as archive:
+            with tarfile.open(destination / "openadservice-1.3.2.tgz", "w:gz") as archive:
                 for name, content in (
                     ("openadservice/Chart.yaml", "name: openadservice\n"),
                     ("openadservice/values.yaml", yaml.safe_dump(base_values)),
@@ -930,7 +930,7 @@ class HostEnvironmentRenderingTest(unittest.TestCase):
         source.write_text("/**:\n  ros__parameters:\n    timeout_s: 1.0\n")
         for chart, indent in (
             (ChartRef("oci://example.test/service", "1.0.0"), 2),
-            (ChartRef("oci://example.test/openadservice", "1.3.1"), 0),
+            (ChartRef("oci://example.test/openadservice", "1.3.2"), 0),
         ):
             with self.subTest(chart=chart.url):
                 service = ConvertedService(
@@ -1229,7 +1229,7 @@ class HostEnvironmentRenderingTest(unittest.TestCase):
         self.assertEqual(service.volume_claims, ())
         self.assertFalse(service.uses_name_helper)
         self.assertEqual(len(service.warnings), 1)
-        self.assertIn("cannot mount PersistentVolumeClaims (requires openadservice >= 1.3.1)", service.warnings[0])
+        self.assertIn("cannot mount PersistentVolumeClaims (requires openadservice >= 1.3.2)", service.warnings[0])
 
     def test_detects_pvc_support_of_bundled_base_chart(self) -> None:
         def add_file(archive, name, content):
@@ -1251,7 +1251,7 @@ class HostEnvironmentRenderingTest(unittest.TestCase):
                         if deployment is not None:
                             add_file(child, "openadservice/templates/deployment.yaml", deployment)
                     child_bytes = child_data.getvalue()
-                    entry = tarfile.TarInfo("service/charts/openadservice-1.3.1.tgz")
+                    entry = tarfile.TarInfo("service/charts/openadservice-1.3.2.tgz")
                     entry.size = len(child_bytes)
                     archive.addfile(entry, io.BytesIO(child_bytes))
                 else:
