@@ -1,0 +1,57 @@
+{{/*
+Render a Job once per configured instance, or once with the top-level values
+when no instances are defined. Each instance inherits the top-level values, applies
+its overrides, and receives a prefixed, instance-specific resource name. The custom
+context exposes these merged values and Helm's built-in objects to tpl calls below.
+*/}}
+{{- $hasInstances := gt (len .Values.instances) 0 }}
+{{- $instances := .Values.instances | default (dict "" (dict)) }}
+{{- range $instanceKey, $instance := $instances }}
+{{- $values := mergeOverwrite (deepCopy $.Values) $instance }}
+{{- $baseName := include "openadservice.baseName" (dict "name" $.Values.name "releaseName" $.Release.Name "namePrefix" $.Values.namePrefix) }}
+{{- $name := include "openadservice.instanceName" (dict "baseName" $baseName "instanceKey" $instanceKey "hasInstances" $hasInstances) }}
+{{- $_ := set $values "name" $name }}
+{{- if and $values.enable $values.enableJob }}
+{{- $ctx := dict "Values" $values "Release" $.Release "Chart" $.Chart "Capabilities" $.Capabilities "Files" $.Files "Template" $.Template }}
+{{- include "openadservice.applyOverrides" (dict "manifest" (include "openadservice.job" $ctx) "overrides" $values.overrides.job) }}
+{{- end }}
+{{- end }}
+
+{{/*
+A Job's pod template cannot be updated in place, so the Job name carries a suffix
+and Helm replaces the Job with a new one whenever the suffix changes: the release
+revision if job.rerunOnEveryUpgrade is set, otherwise a hash of the pod template
+and the Job's overrides. Its pods keep the `app.kubernetes.io/name` label of the
+service, so Services select them as they would select the Deployment's pods.
+
+Examples:
+  name "ros-recording", job.rerunOnEveryUpgrade: true, revision 3 -> "ros-recording-r3"
+  name "ros-recording", job.rerunOnEveryUpgrade: false            -> "ros-recording-1a2b3c4d"
+*/}}
+{{- define "openadservice.job" }}
+{{- $values := .Values }}
+{{- $name := $values.name }}
+{{- $ctx := . }}
+{{- $podTemplate := include "openadservice.podTemplate" (dict "context" $ctx "restartPolicy" "Never") }}
+{{- $jobSuffix := printf "r%v" .Release.Revision }}
+{{- if not $values.job.rerunOnEveryUpgrade }}
+{{- $jobSuffix = sha256sum (printf "%s\n%s" $podTemplate (toJson $values.overrides.job)) | trunc 8 }}
+{{- end }}
+{{- $jobName := include "openadservice.rfc1123CompliantName" (printf "%s-%s" $name $jobSuffix) }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: "{{ $jobName }}"
+  labels:
+    app.kubernetes.io/name: "{{ $name }}"
+    {{- range $key, $value := $values.labels }}
+    {{ $key }}: {{ $value | quote }}
+    {{- end }}
+spec:
+  backoffLimit: {{ $values.job.backoffLimit }}
+  {{- if not (kindIs "invalid" $values.job.ttlSecondsAfterFinished) }}
+  ttlSecondsAfterFinished: {{ $values.job.ttlSecondsAfterFinished }}
+  {{- end }}
+  template:
+    {{- $podTemplate | nindent 4 }}
+{{- end }}

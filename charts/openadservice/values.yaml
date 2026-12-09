@@ -10,6 +10,9 @@ enableConfigMap: true
 # enableService is a flag to optionally disable the service, if one would be created
 enableService: true
 
+# enableJob is a flag to optionally create a Job that runs the container to completion, e.g., for recordings; usually combined with `enableDeployment: false`
+enableJob: false
+
 # name is the main name of deployment and container and also prefixes other resource names
 name: null
 
@@ -20,7 +23,7 @@ namePrefix: ""
 labels: {}
 
 # instances is an optional map of per-instance value overrides.
-# Each map entry creates its own Deployment/Service/ConfigMaps and its key is appended to the base name.
+# Each map entry creates its own Deployment/Job/Service/ConfigMaps and its key is appended to the base name.
 # If empty, the chart renders a single instance using the top-level values (backward compatible).
 # instances:
 #   node-a:
@@ -145,9 +148,22 @@ volumes: []
 # `readOnly: true` mounts `hostPath` and `persistentVolumeClaim` volumes read-only.
 # ConfigMap and image volumes are always mounted read-only.
 
+# job configures the Job created if `enableJob` is set; its pods restart `Never` and are otherwise configured like the deployment's pods
+job:
+  # rerunOnEveryUpgrade is a flag to replace the Job with a new run on every `helm upgrade`, e.g., to start a new recording per deployment;
+  # otherwise, the Job is only replaced if its pod template or `overrides.job` change, since a Job cannot be updated in place
+  rerunOnEveryUpgrade: false
+  # backoffLimit is the number of retries before the Job is marked as failed
+  backoffLimit: 6
+  # ttlSecondsAfterFinished is the number of seconds after which a finished Job and its pods are deleted (default: kept);
+  # note that a later `helm upgrade` recreates and thereby reruns a deleted Job
+  ttlSecondsAfterFinished: null
+
 # overrides are merged into generated resources after applying the values above; maps merge recursively and lists are replaced
 overrides:
   deployment: {}
+  # job applies to the Job, e.g., `spec.activeDeadlineSeconds` or `spec.template.spec.restartPolicy: OnFailure`
+  job: {}
   # service applies to both internal and external Services
   service: {}
   # configMap applies to all generated ConfigMaps
