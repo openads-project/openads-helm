@@ -72,8 +72,7 @@ VOLUME_ACCESS_MODES = {
     "ReadWriteOnce", "ReadOnlyMany", "ReadWriteMany", "ReadWriteOncePod",
 }
 STORAGE_QUANTITY = re.compile(r"\d+(?:\.\d+)?(?:[KMGTPE]i|[kMGTPE])?")
-# First openadservice version that mounts PersistentVolumeClaims.
-PVC_BASE_CHART_VERSION = "1.3.1"
+PVC_BASE_CHART_VERSION = "1.3.2"
 # Environment variables read when Helmfile runs.
 # Prefix for release and resource names, so several stacks share a namespace.
 NAME_PREFIX_ENV = "DEPLOYMENT_PREFIX"

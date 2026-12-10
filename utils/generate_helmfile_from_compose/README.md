@@ -70,14 +70,14 @@ services: {}
   # --- for example ---
   # zenoh-router:
   #   chart: oci://ghcr.io/openads-project/openads-helm/zenoh-router
-  #   version: 0.2.13-1
+  #   version: 0.2.13-2
   #   values:
   #     allowedRosTopics: [/tf]
   #   port_policies:
   #     7447: nodePort
   # talker:
   #   chart: oci://ghcr.io/openads-project/openads-helm/openadservice
-  #   version: 1.3.1
+  #   version: 1.3.2
   #   values:
   #     gpu: true
   # perception.point-cloud-object-detection:
@@ -109,7 +109,7 @@ volumes: {}
 | `external` named volume | existing PersistentVolumeClaim named after the volume's Compose `name`; not created |
 | anonymous volume, `tmpfs` | not converted; reported as a warning |
 
-Claims are annotated with `helm.sh/resource-policy: keep`, so their data survives an uninstall like with `docker compose down` without `--volumes`; delete a claim with `kubectl delete pvc <name>`. Mounting claims requires service charts based on `openadservice` >= 1.3.1; named volumes of services with older charts are not converted and reported as a warning.
+Claims are annotated with `helm.sh/resource-policy: keep`, so their data survives an uninstall like with `docker compose down` without `--volumes`; delete a claim with `kubectl delete pvc <name>`. Mounting claims requires service charts based on `openadservice` >= 1.3.2; named volumes of services with older charts are not converted and reported as a warning.
 
 ## CI Integration
 
