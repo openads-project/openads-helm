@@ -1,6 +1,6 @@
 openadservice:
   name: triton-server
-  image: nvcr.io/nvidia/tritonserver:26.05-py3
+  image: nvcr.io/nvidia/tritonserver:26.07-py3
   gpu: true
   shm: true
   args:
